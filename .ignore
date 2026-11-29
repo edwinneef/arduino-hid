@@ -1,0 +1,27 @@
+# Ripgrep / OpenAI Codex ignore file (.gitignore syntax)
+# Mirrors AI-noise exclusions from .antigravityignore.
+
+# --- Rust / Windows build outputs & lockfile ---
+target/
+Cargo.lock
+*.pdb
+*.exe
+*.dll
+
+# --- VCS ---
+.git/
+
+# --- Arduino build artifacts ---
+firmware/**/build/
+*.hex
+*.elf
+
+# --- IDE & OS metadata ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~

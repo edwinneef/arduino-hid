@@ -1,0 +1,27 @@
+# Google Antigravity ignore file (.gitignore syntax)
+# Excludes build artifacts, lockfiles, VCS internals, and IDE metadata.
+
+# --- Rust / Windows build outputs & lockfile ---
+target/
+Cargo.lock
+*.pdb
+*.exe
+*.dll
+
+# --- VCS ---
+.git/
+
+# --- Arduino build artifacts ---
+firmware/**/build/
+*.hex
+*.elf
+
+# --- IDE & OS metadata ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~

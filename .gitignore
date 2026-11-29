@@ -1,0 +1,31 @@
+# arduino-hid — Git Ignore Policy
+# Standard library crate practice: Cargo.lock is ignored by Git (and also
+# excluded from AI tooling via .antigravityignore, .ignore, and .claude/settings.json).
+
+# --- Rust / Cargo ---
+/target/
+Cargo.lock
+**/*.rs.bk
+*.pdb
+*.exe
+*.dll
+
+# --- Arduino build outputs ---
+firmware/**/build/
+*.hex
+*.elf
+
+# --- Local environment & logs ---
+.env
+.env.*
+*.log
+
+# --- OS & IDE noise ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
