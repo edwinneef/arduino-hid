@@ -52,15 +52,17 @@ arduino-cli lib install Mouse
 # Compile
 arduino-cli compile --fqbn arduino:avr:leonardo firmware/hid_bridge
 
-# Flash (replace COM5 with your board's COM port)
-arduino-cli upload -p COM5 --fqbn arduino:avr:leonardo firmware/hid_bridge
+# Flash (replace COM6 with your board's current COM port from `arduino-cli board list`)
+arduino-cli upload -p COM6 --fqbn arduino:avr:leonardo firmware/hid_bridge
 ```
+
+> **Windows COM port re-enumeration note:** Upgrading from v2.0 (Keyboard-only) to v2.1 (Keyboard + Mouse composite USB HID) changes the USB descriptor, so Windows typically assigns a new COM port after flashing (e.g., `COM5` → `COM6`). Run `arduino-cli board list` after upload to confirm the active port before running `smoke_test`.
 
 ### Option B: Arduino IDE
 
 1. Open `firmware/hid_bridge/hid_bridge.ino` in Arduino IDE.
 2. Select **Tools → Board → Arduino AVR Boards → Arduino Leonardo**.
-3. Select the board's **Port** (e.g., `COM5`).
+3. Select the board's **Port** (e.g., `COM6`).
 4. Click **Upload**.
 
 ## Running the Smoke Test
@@ -68,9 +70,9 @@ arduino-cli upload -p COM5 --fqbn arduino:avr:leonardo firmware/hid_bridge
 `examples/smoke_test.rs` opens a COM port, verifies the `P\n` → `A2` handshake without emitting any keypresses, and sends a clean `REL\n` on exit:
 
 ```powershell
-cargo run --example smoke_test -- COM5
+cargo run --example smoke_test -- COM6
 # or
-$env:ARDUINO_HID_PORT = "COM5"; cargo run --example smoke_test
+$env:ARDUINO_HID_PORT = "COM6"; cargo run --example smoke_test
 ```
 
 ## Depending on `arduino-hid` from Sibling Projects
