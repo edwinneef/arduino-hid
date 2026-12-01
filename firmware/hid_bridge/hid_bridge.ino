@@ -19,8 +19,8 @@
 #include <Keyboard.h>
 #include <Mouse.h>
 
-#define MM_STEP_MIN_US 600
-#define MM_STEP_MAX_US 1800
+#define MM_STEP_MIN_US 2200
+#define MM_STEP_MAX_US 5200
 
 const unsigned long GAP_MS = 1000;
 const int MAX_HOLD_MS = 1000;
