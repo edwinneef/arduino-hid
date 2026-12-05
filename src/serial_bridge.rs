@@ -910,9 +910,134 @@ fn classify_serialport_error(err: serialport::Error) -> HidError {
     }
 }
 
+/// Known ATmega32U4 USB HID board `(VID, PID)` pairs for zero-I/O port auto-detection.
+const KNOWN_ARDUINO_USB_IDS: &[(u16, u16)] = &[
+    (0x2341, 0x8036), // Arduino LLC Leonardo
+    (0x2341, 0x8037), // Arduino LLC Micro
+    (0x2341, 0x803C), // Arduino LLC Esplora
+    (0x2A03, 0x8036), // Arduino.org Leonardo
+    (0x2A03, 0x8037), // Arduino.org Micro
+    (0x1B4F, 0x9204), // SparkFun Pro Micro 3.3V
+    (0x1B4F, 0x9206), // SparkFun Pro Micro 5V
+    (0x239A, 0x800C), // Adafruit Feather 32u4
+    (0x239A, 0x800E), // Adafruit ItsyBitsy 32u4
+];
+
+/// Timeout used per candidate USB port when probing Protocol 2 (`P\n` -> `A2`)
+/// during fallback auto-detection.
+const AUTO_PROBE_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(450);
+
+/// Partitions enumerated serial ports into `(known_arduino_usb, other_usb)`,
+/// ignoring non-USB ports (such as motherboard ACPI `COM1`).
+fn select_candidate_ports(ports: &[serialport::SerialPortInfo]) -> (Vec<String>, Vec<String>) {
+    let mut known = Vec::new();
+    let mut other_usb = Vec::new();
+    for info in ports {
+        if let serialport::SerialPortType::UsbPort(usb) = &info.port_type {
+            if KNOWN_ARDUINO_USB_IDS.contains(&(usb.vid, usb.pid)) {
+                known.push(info.port_name.clone());
+            } else {
+                other_usb.push(info.port_name.clone());
+            }
+        }
+    }
+    known.sort();
+    other_usb.sort();
+    (known, other_usb)
+}
+
+/// Auto-detects the Arduino Leonardo/Micro serial port.
+///
+/// 1. Fast path (zero I/O): if exactly one USB serial port matches a known
+///    ATmega32U4 `(VID, PID)` pair, returns it immediately.
+/// 2. Fallback path: probes known ATmega32U4 ports (when multiple are attached)
+///    and then remaining USB serial ports with a Protocol 2 `P\n` -> `A2`
+///    handshake (flushing `REL\n` on drop).
+pub fn discover_arduino_port() -> Result<String, String> {
+    let ports = serialport::available_ports()
+        .map_err(|e| format!("failed to enumerate serial ports: {e}"))?;
+    let (known, other_usb) = select_candidate_ports(&ports);
+
+    if known.len() == 1 {
+        return Ok(known[0].clone());
+    }
+
+    let candidates: Vec<String> = known.into_iter().chain(other_usb).collect();
+    if candidates.is_empty() {
+        let all_names: Vec<&str> = ports.iter().map(|p| p.port_name.as_str()).collect();
+        return Err(format!(
+            "no USB serial Arduino port found (visible ports: {:?}); plug in the Leonardo or pass --port <NAME>",
+            all_names
+        ));
+    }
+
+    for port_name in &candidates {
+        let mut cfg = SerialDispatcherConfig::new(port_name.clone());
+        cfg.handshake_timeout = AUTO_PROBE_HANDSHAKE_TIMEOUT;
+        if let Ok(serial) = SerialDispatcher::open(cfg) {
+            drop(serial);
+            return Ok(port_name.clone());
+        }
+    }
+
+    Err(format!(
+        "no USB serial port answered Protocol 2 handshake (`P` -> `A2`); probed {:?} — pass --port <NAME> explicitly",
+        candidates
+    ))
+}
+
+/// Resolves a configured serial port name, auto-detecting when set to `"auto"`
+/// (case-insensitive) or empty.
+pub fn resolve_port_name(configured: &str) -> Result<String, String> {
+    let trimmed = configured.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        discover_arduino_port()
+    } else {
+        Ok(trimmed.to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_candidate_ports_prefers_known_arduino_and_skips_non_usb() {
+        let ports = vec![
+            serialport::SerialPortInfo {
+                port_name: "COM1".to_owned(),
+                port_type: serialport::SerialPortType::Unknown,
+            },
+            serialport::SerialPortInfo {
+                port_name: "COM7".to_owned(),
+                port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {
+                    vid: 0x1A86,
+                    pid: 0x7523,
+                    serial_number: None,
+                    manufacturer: None,
+                    product: None,
+                }),
+            },
+            serialport::SerialPortInfo {
+                port_name: "COM5".to_owned(),
+                port_type: serialport::SerialPortType::UsbPort(serialport::UsbPortInfo {
+                    vid: 0x2341,
+                    pid: 0x8036,
+                    serial_number: None,
+                    manufacturer: None,
+                    product: None,
+                }),
+            },
+        ];
+        let (known, other) = select_candidate_ports(&ports);
+        assert_eq!(known, vec!["COM5".to_owned()]);
+        assert_eq!(other, vec!["COM7".to_owned()]);
+    }
+
+    #[test]
+    fn resolve_port_name_preserves_explicit_port() {
+        assert_eq!(resolve_port_name("COM9").as_deref(), Ok("COM9"));
+    }
 
     #[test]
     fn io_disconnect_errors_map_to_fatal_port_lost() {
