@@ -22,7 +22,7 @@ No game-specific logic, hotkeys, capture, or Win32/DXGI code lives in this repos
 | --- | --- | --- |
 | Host → MCU | `P\n` | Handshake ping / version probe. |
 | MCU → Host | `A2\n` or `A2\r\n` | Handshake acknowledgement for Protocol 2 / 2.1. |
-| Host → MCU | `K:<mod>:<usage>:<ms>\n` | Press USB HID usage `<usage>` (`1..=255`; firmware allows `4..=39` a–z/1–0 and `58..=69` F1–F12) with modifier `<mod>` (`0` = none, `2` = left Shift), holding for `<ms>` (`1..=1000` ms) on the device. |
+| Host → MCU | `K:<mod>:<usage>:<ms>\n` | Press USB HID usage `<usage>` (the firmware allows `4..=56` a–z/1–0/enter/escape/tab/space/punctuation, `58..=69` F1–F12, and `224..=231` modifiers pressed alone, e.g. `226` = left Alt) with modifier `<mod>` (`0` = none, `2` = left Shift), holding for `<ms>` (`1..=1000` ms) on the device. |
 | Host → MCU | `REL\n` | Immediately release all held keys and modifiers. |
 | Host → MCU | `MM:<dx>:<dy>\n` | Queue a relative mouse move (`dx`, `dy` in `-127..=127`) into the 48-entry firmware queue; plays non-blocking with randomized inter-step spacing (600–1800 µs) and falls back to immediate execution if the queue is full. |
 | Host → MCU | `MB:<btn>:<ms>\n` | Atomic mouse click: press button (`1` = left, `2` = right, `4` = middle), delay `<ms>` (clamped to `1..=1000` ms), release, and emit `AD\n`. |
@@ -40,6 +40,16 @@ No game-specific logic, hotkeys, capture, or Win32/DXGI code lives in this repos
 ## Flashing the Arduino Firmware
 
 Hardware: **Arduino Leonardo** or **SparkFun Pro Micro** (ATmega32U4 with native USB HID).
+
+> [!NOTE]
+> One physical board is shared by this repository and the `reeltime` fishing bot. The
+> `reeltime` branch of `hid_bridge.ino` is a superset of Protocol 2.1 (it also accepts
+> usages `40..56` and modifiers `224..231`), so flashing it once keeps every host working.
+> Re-flash after pulling firmware changes:
+>
+> ```powershell
+> arduino-cli upload -p COM6 --fqbn arduino:avr:leonardo firmware/hid_bridge
+> ```
 
 ### Option A: `arduino-cli`
 

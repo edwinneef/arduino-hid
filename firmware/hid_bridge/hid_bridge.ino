@@ -4,8 +4,9 @@
 // Protocol 2.1, one command per line ('\n'), 115200 baud:
 //   P                     -> replies "A2" (handshake; protocol version 2 / 2.1)
 //   K:<mod>:<usage>:<ms>  -> presses HID key <usage> (decimal; letters 4..29, digits 30..39,
-//                            F1..F12 58..69), with left Shift first when <mod> is 2 (0 = none),
-//                            holding both <ms> (1..1000) on the device
+//                            enter/escape/tab/space and punctuation 40..56, F1..F12 58..69,
+//                            or a modifier 224..231 pressed alone), with left Shift first when
+//                            <mod> is 2 (0 = none), holding both <ms> (1..1000) on the device
 //   REL                   -> releases every key
 //   MM:<dx>:<dy>          -> queues relative mouse move (dx/dy in -127..127); plays non-blocking
 //                            with randomized inter-step spacing, replies "AD\n" when queue drains
@@ -130,9 +131,11 @@ bool parseInt8Range(const char *s, uint8_t from, uint8_t to, int16_t *out) {
   return true;
 }
 
-// Letters a..z, digits 1..0 and F1..F12 only: no Enter, Escape, modifiers or system keys.
+// Letters a..z, digits 1..0, enter/escape/tab/space, punctuation, F1..F12, and the modifiers
+// 224..231 (pressed on their own; e.g. 226 = left Alt).
 bool allowedUsage(long usage) {
-  return (usage >= 4 && usage <= 39) || (usage >= 58 && usage <= 69);
+  return (usage >= 4 && usage <= 56) || (usage >= 58 && usage <= 69) ||
+         (usage >= 224 && usage <= 231);
 }
 
 void handle(const char *s, uint8_t n) {
@@ -213,7 +216,11 @@ void handle(const char *s, uint8_t n) {
     }
     releaseAll();
     if (mod == SHIFT_MOD) Keyboard.press(KEY_LEFT_SHIFT);
-    Keyboard.press(uint8_t(usage + RAW_KEY_OFFSET));
+    if (usage >= 224 && usage <= 231) {
+      Keyboard.press(uint8_t(usage - 96)); // modifier: 226 -> 130 = left Alt
+    } else {
+      Keyboard.press(uint8_t(usage + RAW_KEY_OFFSET));
+    }
     heldAt = millis();
     holdMs = ms;
     holding = true;
