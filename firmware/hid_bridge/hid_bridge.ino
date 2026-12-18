@@ -1,12 +1,13 @@
 // hid_bridge: serial line protocol -> USB HID keyboard & mouse (ATmega32u4: Pro Micro / Leonardo).
 // Board in the Arduino IDE: "Arduino Leonardo".
 //
-// Protocol 2.1, one command per line ('\n'), 115200 baud:
-//   P                     -> replies "A2" (handshake; protocol version 2 / 2.1)
+// Protocol 3 (backwards-compatible with Protocol 2 framing), one command per line ('\n'), 115200 baud:
+//   P                     -> replies "A3" (handshake; protocol version 3)
 //   K:<mod>:<usage>:<ms>  -> presses HID key <usage> (decimal; letters 4..29, digits 30..39,
 //                            enter/escape/tab/space and punctuation 40..56, F1..F12 58..69,
-//                            or a modifier 224..231 pressed alone), with left Shift first when
-//                            <mod> is 2 (0 = none), holding both <ms> (1..1000) on the device
+//                            or a modifier 224..231 pressed alone with mod=0), with left
+//                            modifiers held first per bitmask <mod> in 0..7 (1=Ctrl, 2=Shift,
+//                            4=Alt; combinations allowed), holding all <ms> (1..1000) on device
 //   REL                   -> releases every key
 //   MM:<dx>:<dy>          -> queues relative mouse move (dx/dy in -127..127); plays non-blocking
 //                            with randomized inter-step spacing, replies "AD\n" when queue drains
@@ -26,7 +27,10 @@
 const unsigned long GAP_MS = 1000;
 const int MAX_HOLD_MS = 1000;
 const uint8_t LINE_MAX = 24;
+const long CTRL_MOD = 1;            // the HID modifier bit for left Ctrl
 const long SHIFT_MOD = 2;           // the HID modifier bit for left Shift
+const long ALT_MOD = 4;             // the HID modifier bit for left Alt
+const long MOD_MASK = CTRL_MOD | SHIFT_MOD | ALT_MOD;
 const uint8_t RAW_KEY_OFFSET = 136; // Keyboard.press() takes a raw HID usage as usage + 136
 const uint8_t RX_BUDGET = 32;
 const uint8_t MM_QUEUE_CAP = 48;
@@ -140,7 +144,7 @@ bool allowedUsage(long usage) {
 
 void handle(const char *s, uint8_t n) {
   if (n == 1 && s[0] == 'P') {
-    Serial.println("A2");
+    Serial.println("A3");
     return;
   }
   if (n == 3 && strncmp(s, "REL", 3) == 0) {
@@ -209,13 +213,16 @@ void handle(const char *s, uint8_t n) {
     long mod = parseUint(s, 2, a);
     long usage = a < n ? parseUint(s, a + 1, b) : -1;
     long ms = b < n ? parseUint(s, b + 1, n) : -1;
-    if (b >= n || (mod != 0 && mod != SHIFT_MOD) || !allowedUsage(usage) || ms < 1 || ms > MAX_HOLD_MS) {
+    if (b >= n || mod < 0 || mod > MOD_MASK || !allowedUsage(usage) ||
+        (mod != 0 && usage >= 224 && usage <= 231) || ms < 1 || ms > MAX_HOLD_MS) {
       releaseAll();
       mouseReleaseAll();
       return;
     }
     releaseAll();
-    if (mod == SHIFT_MOD) Keyboard.press(KEY_LEFT_SHIFT);
+    if (mod & CTRL_MOD) Keyboard.press(KEY_LEFT_CTRL);
+    if (mod & SHIFT_MOD) Keyboard.press(KEY_LEFT_SHIFT);
+    if (mod & ALT_MOD) Keyboard.press(KEY_LEFT_ALT);
     if (usage >= 224 && usage <= 231) {
       Keyboard.press(uint8_t(usage - 96)); // modifier: 226 -> 130 = left Alt
     } else {

@@ -20,7 +20,7 @@ pub mod protocol;
 pub mod serial_bridge;
 pub mod timing;
 
-pub use protocol::{EncodedFrame, HostFrame, ProtocolError};
+pub use protocol::{EncodedFrame, HandshakeVersion, HostFrame, ProtocolError};
 pub use serial_bridge::{
     BridgeStats, SerialDispatcher, SerialDispatcherConfig, WireEvent, WireObserver,
 };

@@ -35,8 +35,20 @@ pub const MAX_HOLD_MS: u16 = 1_000;
 /// Protocol 2 wire modifier value for no modifier keys held.
 pub const WIRE_MOD_NONE: u8 = 0;
 
-/// Protocol 2 wire modifier value for left Shift held.
+/// Protocol 3 wire modifier bit for left Ctrl held.
+pub const WIRE_MOD_LEFT_CTRL: u8 = 1;
+
+/// Protocol 2/3 wire modifier bit for left Shift held.
 pub const WIRE_MOD_LEFT_SHIFT: u8 = 2;
+
+/// Protocol 3 wire modifier bit for left Alt held.
+pub const WIRE_MOD_LEFT_ALT: u8 = 4;
+
+/// Legal Protocol 3 modifier bitmask (`CTRL | SHIFT | ALT = 0b111`).
+pub const WIRE_MOD_MASK: u8 = WIRE_MOD_LEFT_CTRL | WIRE_MOD_LEFT_SHIFT | WIRE_MOD_LEFT_ALT;
+
+/// Protocol 3 version number acknowledged by updated Arduino firmware (`A3`).
+pub const PROTOCOL_VERSION_V3: u8 = 3;
 
 /// Protocol 2 handshake request bytes (`P\n`).
 pub const HANDSHAKE_REQUEST: &[u8] = b"P\n";
@@ -46,6 +58,41 @@ pub const HANDSHAKE_ACK_LF: &[u8] = b"A2\n";
 
 /// Protocol 2 handshake reply with CRLF terminator (`A2\r\n`).
 pub const HANDSHAKE_ACK_CRLF: &[u8] = b"A2\r\n";
+
+/// Protocol 3 handshake reply with LF terminator (`A3\n`).
+pub const HANDSHAKE_ACK_V3_LF: &[u8] = b"A3\n";
+
+/// Protocol 3 handshake reply with CRLF terminator (`A3\r\n`).
+pub const HANDSHAKE_ACK_V3_CRLF: &[u8] = b"A3\r\n";
+
+/// Negotiated Arduino firmware handshake version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HandshakeVersion {
+    /// Legacy Protocol 2 firmware (`A2`): plain (`0`) and left Shift (`2`) only.
+    V2,
+    /// Protocol 3 firmware (`A3`): full 3-bit left modifier mask (`0..=7`).
+    V3,
+}
+
+impl HandshakeVersion {
+    /// Returns the numeric protocol version (`2` or `3`).
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::V2 => 2,
+            Self::V3 => 3,
+        }
+    }
+
+    /// Returns `true` when `wire_mod` is supported by this firmware version.
+    #[must_use]
+    pub const fn allows_wire_mod(self, wire_mod: u8) -> bool {
+        match self {
+            Self::V2 => wire_mod == WIRE_MOD_NONE || wire_mod == WIRE_MOD_LEFT_SHIFT,
+            Self::V3 => wire_mod <= WIRE_MOD_MASK,
+        }
+    }
+}
 
 /// Release-all command bytes (`REL\n`).
 pub const RELEASE_ALL_FRAME: &[u8] = b"REL\n";
@@ -156,13 +203,13 @@ pub enum ProtocolError {
     MalformedFrame,
     /// Decimal ASCII field was empty, had non-digits, had a leading zero, or overflowed.
     InvalidDecimalField,
-    /// Modifier value was outside Protocol 2's `{0, 2}` set.
+    /// Modifier value was unsupported for the active protocol version.
     UnsupportedModifier(u8),
     /// USB HID usage code was invalid (e.g., `0`).
     InvalidUsage(u8),
     /// Hold duration fell outside `1..=1000` ms.
     HoldOutOfRange(u16),
-    /// Device handshake response was neither `A2\n` nor `A2\r\n`.
+    /// Device handshake response was neither `A2` nor `A3` (with LF or CRLF).
     InvalidHandshakeReply,
 }
 
@@ -176,10 +223,10 @@ impl ProtocolError {
             Self::UnknownOpcode => "unknown protocol opcode",
             Self::MalformedFrame => "malformed protocol frame",
             Self::InvalidDecimalField => "invalid decimal ASCII field",
-            Self::UnsupportedModifier(_) => "unsupported modifier for Protocol 2",
+            Self::UnsupportedModifier(_) => "unsupported modifier for protocol version",
             Self::InvalidUsage(_) => "invalid USB HID usage code",
             Self::HoldOutOfRange(_) => "hold duration out of 1..=1000 ms range",
-            Self::InvalidHandshakeReply => "invalid Protocol 2 handshake reply",
+            Self::InvalidHandshakeReply => "invalid Arduino handshake reply",
         }
     }
 }
@@ -187,17 +234,17 @@ impl ProtocolError {
 impl fmt::Display for ProtocolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
-            Self::EmptyFrame => f.write_str("empty Protocol 2 frame"),
-            Self::MissingNewline => f.write_str("Protocol 2 frame missing trailing LF"),
-            Self::UnknownOpcode => f.write_str("unknown Protocol 2 opcode"),
-            Self::MalformedFrame => f.write_str("malformed Protocol 2 frame"),
+            Self::EmptyFrame => f.write_str("empty Protocol 2/3 frame"),
+            Self::MissingNewline => f.write_str("Protocol 2/3 frame missing trailing LF"),
+            Self::UnknownOpcode => f.write_str("unknown Protocol 2/3 opcode"),
+            Self::MalformedFrame => f.write_str("malformed Protocol 2/3 frame"),
             Self::InvalidDecimalField => {
-                f.write_str("invalid decimal ASCII field in Protocol 2 frame")
+                f.write_str("invalid decimal ASCII field in Protocol 2/3 frame")
             }
             Self::UnsupportedModifier(bits) => {
                 write!(
                     f,
-                    "unsupported Protocol 2 modifier value: {bits} (only 0 or 2 allowed)"
+                    "unsupported modifier value: {bits} (A2 allows 0 or 2; A3 allows 0..=7, mod=0 for standalone modifier usages)"
                 )
             }
             Self::InvalidUsage(usage) => {
@@ -205,10 +252,10 @@ impl fmt::Display for ProtocolError {
             }
             Self::HoldOutOfRange(ms) => write!(
                 f,
-                "key hold duration {ms} ms out of Protocol 2 bounds ({MIN_HOLD_MS}..={MAX_HOLD_MS})"
+                "key hold duration {ms} ms out of Protocol 2/3 bounds ({MIN_HOLD_MS}..={MAX_HOLD_MS})"
             ),
             Self::InvalidHandshakeReply => f.write_str(
-                "invalid Protocol 2 handshake reply (expected \"A2\\n\" or \"A2\\r\\n\")",
+                "invalid Arduino handshake reply (expected \"A2\\n\", \"A2\\r\\n\", \"A3\\n\", or \"A3\\r\\n\")",
             ),
         }
     }
@@ -222,28 +269,49 @@ impl From<ProtocolError> for HidError {
     }
 }
 
-/// Maps host [`Modifiers`] to the Protocol 2 decimal modifier byte.
+/// Maps host [`Modifiers`] to the wire decimal modifier byte for `version`.
 ///
-/// Protocol 2 permits only `0` ([`Modifiers::NONE`]) and `2`
-/// ([`Modifiers::SHIFT`], left Shift). Any other modifier combination is
-/// rejected.
-pub fn encode_modifiers(modifiers: Modifiers) -> Result<u8, ProtocolError> {
-    if modifiers == Modifiers::NONE {
-        Ok(WIRE_MOD_NONE)
-    } else if modifiers == Modifiers::SHIFT {
-        Ok(WIRE_MOD_LEFT_SHIFT)
+/// [`HandshakeVersion::V2`] permits only `0` ([`Modifiers::NONE`]) and `2`
+/// ([`Modifiers::SHIFT`]). [`HandshakeVersion::V3`] permits the full 3-bit
+/// mask `0..=7` (`CTRL=1`, `SHIFT=2`, `ALT=4`, plus combinations).
+pub fn encode_modifiers_for(
+    version: HandshakeVersion,
+    modifiers: Modifiers,
+) -> Result<u8, ProtocolError> {
+    let bits = modifiers.bits();
+    if version.allows_wire_mod(bits) {
+        Ok(bits)
     } else {
-        Err(ProtocolError::UnsupportedModifier(modifiers.bits()))
+        Err(ProtocolError::UnsupportedModifier(bits))
     }
 }
 
-/// Maps a Protocol 2 decimal modifier byte back to host [`Modifiers`].
+/// Maps host [`Modifiers`] to the Protocol 3 decimal modifier byte (`0..=7`).
+pub fn encode_modifiers(modifiers: Modifiers) -> Result<u8, ProtocolError> {
+    encode_modifiers_for(HandshakeVersion::V3, modifiers)
+}
+
+/// Maps a Protocol 2/3 decimal modifier byte (`0..=7`) back to host [`Modifiers`].
 pub fn decode_modifiers(wire_mod: u8) -> Result<Modifiers, ProtocolError> {
-    match wire_mod {
-        WIRE_MOD_NONE => Ok(Modifiers::NONE),
-        WIRE_MOD_LEFT_SHIFT => Ok(Modifiers::SHIFT),
-        other => Err(ProtocolError::UnsupportedModifier(other)),
+    if wire_mod > WIRE_MOD_MASK {
+        return Err(ProtocolError::UnsupportedModifier(wire_mod));
     }
+    let mut mods = Modifiers::NONE;
+    if (wire_mod & WIRE_MOD_LEFT_CTRL) != 0 {
+        mods = mods.with(Modifiers::CTRL);
+    }
+    if (wire_mod & WIRE_MOD_LEFT_SHIFT) != 0 {
+        mods = mods.with(Modifiers::SHIFT);
+    }
+    if (wire_mod & WIRE_MOD_LEFT_ALT) != 0 {
+        mods = mods.with(Modifiers::ALT);
+    }
+    Ok(mods)
+}
+
+/// Returns `true` for USB HID standalone modifier usages (`224..=231`).
+const fn is_standalone_modifier_usage(usage: u8) -> bool {
+    usage >= 224 && usage <= 231
 }
 
 /// Encodes the Protocol 2 handshake request (`P\n`).
@@ -262,17 +330,25 @@ pub fn encode_release_all() -> EncodedFrame {
     frame
 }
 
-/// Encodes a Protocol 2 keypress packet (`K:<mod>:<usage>:<ms>\n`).
+/// Encodes a keypress packet (`K:<mod>:<usage>:<ms>\n`) validated for `version`.
 ///
 /// Validates:
-/// - `press.modifiers` is `NONE` (`0`) or `SHIFT` (`2`),
+/// - `press.modifiers` is legal for `version` (`{0, 2}` on `V2`, `0..=7` on `V3`),
 /// - `press.key.0` is non-zero (`1..=255`),
+/// - standalone modifier usages (`224..=231`) have `wire_mod == 0`,
 /// - `hold_ms` is within `1..=1000`.
-pub fn encode_keypress(press: KeyPress, hold_ms: u16) -> Result<EncodedFrame, ProtocolError> {
-    let wire_mod = encode_modifiers(press.modifiers)?;
+pub fn encode_keypress_for(
+    version: HandshakeVersion,
+    press: KeyPress,
+    hold_ms: u16,
+) -> Result<EncodedFrame, ProtocolError> {
+    let wire_mod = encode_modifiers_for(version, press.modifiers)?;
     let usage = press.key.0;
     if usage == 0 {
         return Err(ProtocolError::InvalidUsage(0));
+    }
+    if wire_mod != WIRE_MOD_NONE && is_standalone_modifier_usage(usage) {
+        return Err(ProtocolError::UnsupportedModifier(wire_mod));
     }
     if !(MIN_HOLD_MS..=MAX_HOLD_MS).contains(&hold_ms) {
         return Err(ProtocolError::HoldOutOfRange(hold_ms));
@@ -289,6 +365,11 @@ pub fn encode_keypress(press: KeyPress, hold_ms: u16) -> Result<EncodedFrame, Pr
     Ok(frame)
 }
 
+/// Encodes a Protocol 3 keypress packet (`K:<mod>:<usage>:<ms>\n`, `mod` in `0..=7`).
+pub fn encode_keypress(press: KeyPress, hold_ms: u16) -> Result<EncodedFrame, ProtocolError> {
+    encode_keypress_for(HandshakeVersion::V3, press, hold_ms)
+}
+
 /// Encodes any [`HostFrame`] into its Protocol 2 wire bytes.
 pub fn encode_frame(frame: HostFrame) -> Result<EncodedFrame, ProtocolError> {
     match frame {
@@ -298,16 +379,22 @@ pub fn encode_frame(frame: HostFrame) -> Result<EncodedFrame, ProtocolError> {
     }
 }
 
-/// Validates a Protocol 2 device handshake response line.
+/// Parses an Arduino handshake response line into its [`HandshakeVersion`].
 ///
-/// Accepts strictly `b"A2\n"` or `b"A2\r\n"` and rejects every other byte
-/// sequence.
-pub fn parse_handshake_reply(reply: &[u8]) -> Result<(), ProtocolError> {
+/// Accepts strictly `b"A2\n"`, `b"A2\r\n"`, `b"A3\n"`, or `b"A3\r\n"`.
+pub fn parse_handshake_version(reply: &[u8]) -> Result<HandshakeVersion, ProtocolError> {
     if reply == HANDSHAKE_ACK_LF || reply == HANDSHAKE_ACK_CRLF {
-        Ok(())
+        Ok(HandshakeVersion::V2)
+    } else if reply == HANDSHAKE_ACK_V3_LF || reply == HANDSHAKE_ACK_V3_CRLF {
+        Ok(HandshakeVersion::V3)
     } else {
         Err(ProtocolError::InvalidHandshakeReply)
     }
+}
+
+/// Validates a Protocol 2 or 3 device handshake response line (`A2` or `A3`).
+pub fn parse_handshake_reply(reply: &[u8]) -> Result<(), ProtocolError> {
+    parse_handshake_version(reply).map(|_| ())
 }
 
 /// Decodes one LF-terminated host-to-Arduino Protocol 2 wire line.
@@ -347,6 +434,9 @@ pub fn decode_host_line(line: &[u8]) -> Result<HostFrame, ProtocolError> {
     let usage = parse_canonical_u8(usage_field)?;
     if usage == 0 {
         return Err(ProtocolError::InvalidUsage(0));
+    }
+    if wire_mod != WIRE_MOD_NONE && is_standalone_modifier_usage(usage) {
+        return Err(ProtocolError::UnsupportedModifier(wire_mod));
     }
 
     let hold_ms = parse_canonical_u16(ms_field)?;
@@ -462,7 +552,8 @@ mod tests {
             Err(ProtocolError::InvalidUsage(0))
         );
         assert_eq!(
-            encode_keypress(
+            encode_keypress_for(
+                HandshakeVersion::V2,
                 KeyPress {
                     key: KeyCode(30),
                     modifiers: Modifiers::CTRL,
@@ -472,7 +563,8 @@ mod tests {
             Err(ProtocolError::UnsupportedModifier(Modifiers::CTRL.bits()))
         );
         assert_eq!(
-            encode_keypress(
+            encode_keypress_for(
+                HandshakeVersion::V2,
                 KeyPress {
                     key: KeyCode(30),
                     modifiers: Modifiers::ALT,
@@ -482,7 +574,8 @@ mod tests {
             Err(ProtocolError::UnsupportedModifier(Modifiers::ALT.bits()))
         );
         assert_eq!(
-            encode_keypress(
+            encode_keypress_for(
+                HandshakeVersion::V2,
                 KeyPress {
                     key: KeyCode(30),
                     modifiers: Modifiers::CTRL.with(Modifiers::SHIFT),
@@ -493,23 +586,59 @@ mod tests {
                 Modifiers::CTRL.with(Modifiers::SHIFT).bits()
             ))
         );
+        for usage in [224u8, 226, 231] {
+            assert_eq!(
+                encode_keypress(KeyPress::new(KeyCode(usage), Modifiers::CTRL), 70),
+                Err(ProtocolError::UnsupportedModifier(WIRE_MOD_LEFT_CTRL))
+            );
+            assert!(encode_keypress(KeyPress::plain(KeyCode(usage)), 70).is_ok());
+        }
     }
 
     #[test]
-    fn handshake_reply_accepts_only_a2_lf_or_crlf() {
+    fn encode_and_decode_all_v3_modifier_combinations() {
+        for bits in 0u8..=WIRE_MOD_MASK {
+            let mods = decode_modifiers(bits).expect("valid v3 mod bits");
+            assert_eq!(encode_modifiers(mods), Ok(bits));
+            let frame =
+                encode_keypress(KeyPress::new(KeyCode(30), mods), 70).expect("valid v3 press");
+            let expected = format!("K:{bits}:30:70\n");
+            assert_eq!(frame.as_bytes(), expected.as_bytes());
+            assert_eq!(
+                decode_host_line(frame.as_bytes()),
+                Ok(HostFrame::KeyPress {
+                    press: KeyPress::new(KeyCode(30), mods),
+                    hold_ms: 70,
+                })
+            );
+        }
+        assert_eq!(
+            decode_modifiers(8),
+            Err(ProtocolError::UnsupportedModifier(8))
+        );
+    }
+
+    #[test]
+    fn handshake_reply_accepts_a2_and_a3_lf_or_crlf() {
+        assert_eq!(parse_handshake_version(b"A2\n"), Ok(HandshakeVersion::V2));
+        assert_eq!(parse_handshake_version(b"A2\r\n"), Ok(HandshakeVersion::V2));
+        assert_eq!(parse_handshake_version(b"A3\n"), Ok(HandshakeVersion::V3));
+        assert_eq!(parse_handshake_version(b"A3\r\n"), Ok(HandshakeVersion::V3));
         assert_eq!(parse_handshake_reply(b"A2\n"), Ok(()));
-        assert_eq!(parse_handshake_reply(b"A2\r\n"), Ok(()));
+        assert_eq!(parse_handshake_reply(b"A3\r\n"), Ok(()));
 
         let invalid_replies: &[&[u8]] = &[
             b"",
             b"A2",
+            b"A3",
             b"A1\n",
-            b"A3\n",
+            b"A4\n",
             b"a2\n",
+            b"a3\n",
             b"A2 \n",
-            b" A2\n",
+            b" A3\n",
             b"A2\r\r\n",
-            b"A2\n\n",
+            b"A3\n\n",
             b"OK\n",
             b"P\n",
         ];
@@ -590,12 +719,16 @@ mod tests {
             Err(ProtocolError::MalformedFrame)
         );
         assert_eq!(
-            decode_host_line(b"K:1:30:70\n"),
-            Err(ProtocolError::UnsupportedModifier(1))
+            decode_host_line(b"K:8:30:70\n"),
+            Err(ProtocolError::UnsupportedModifier(8))
         );
         assert_eq!(
-            decode_host_line(b"K:4:30:70\n"),
-            Err(ProtocolError::UnsupportedModifier(4))
+            decode_host_line(b"K:255:30:70\n"),
+            Err(ProtocolError::UnsupportedModifier(255))
+        );
+        assert_eq!(
+            decode_host_line(b"K:1:226:70\n"),
+            Err(ProtocolError::UnsupportedModifier(1))
         );
         assert_eq!(
             decode_host_line(b"K:0:0:70\n"),

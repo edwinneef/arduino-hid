@@ -13,7 +13,8 @@ use arduino_hid::protocol::{HostFrame, decode_host_line, encode_keypress};
 use arduino_hid::serial_bridge::{SerialDispatcher, SerialDispatcherConfig, WireEvent};
 use arduino_hid::timing::{DelaySampler, REACTION_MIN_MS};
 use arduino_hid::{
-    Dispatcher, HidError, KeyCode, KeyPress, Modifiers, MonotonicBase, NullDispatcher,
+    Dispatcher, HandshakeVersion, HidError, KeyCode, KeyPress, Modifiers, MonotonicBase,
+    NullDispatcher,
 };
 
 /// Shared mock transport state inspected by tests after worker transmission.
@@ -201,12 +202,18 @@ fn fast_config(seed: u64) -> SerialDispatcherConfig {
 }
 
 #[test]
-fn handshake_accepts_a2_lf_and_crlf_and_flushes_rel_on_drop() {
-    for ack in [b"A2\n".as_slice(), b"A2\r\n".as_slice()] {
+fn handshake_accepts_a2_and_a3_lf_and_crlf_and_flushes_rel_on_drop() {
+    for (ack, expected_ver) in [
+        (b"A2\n".as_slice(), HandshakeVersion::V2),
+        (b"A2\r\n".as_slice(), HandshakeVersion::V2),
+        (b"A3\n".as_slice(), HandshakeVersion::V3),
+        (b"A3\r\n".as_slice(), HandshakeVersion::V3),
+    ] {
         let mock = MockTransport::with_rx(ack);
         {
             let dispatcher = SerialDispatcher::from_transport(mock.clone(), fast_config(1))
                 .expect("handshake should succeed");
+            assert_eq!(dispatcher.protocol_version(), expected_ver);
             assert!(!dispatcher.is_port_lost());
         }
         // Scope exit triggers Drop -> guaranteed REL\n flush before returning.
@@ -219,9 +226,10 @@ fn handshake_accepts_a2_lf_and_crlf_and_flushes_rel_on_drop() {
 fn handshake_fails_loud_on_bad_reply_timeout_or_disconnect() {
     for bad_reply in [
         b"A1\n".as_slice(),
-        b"A3\r\n".as_slice(),
+        b"A4\r\n".as_slice(),
         b"OK\n".as_slice(),
         b"A2".as_slice(),
+        b"A3".as_slice(),
     ] {
         let mock = MockTransport::with_rx(bad_reply);
         let res = SerialDispatcher::from_transport(mock, fast_config(2));
@@ -472,6 +480,69 @@ fn invalid_keypress_rejected_synchronously_without_poisoning_bridge() {
         assert_eq!(dispatcher.stats().keypresses_sent, 1);
     }
     assert_eq!(mock.tx_lines().len(), 3); // P\n, K:..., REL\n
+}
+
+#[test]
+fn a3_dispatches_all_modifiers_and_a2_rejects_ctrl_alt_without_wire_write() {
+    // A2 rejects CTRL, ALT, and combos synchronously without hitting the wire.
+    let a2_mock = MockTransport::with_rx(b"A2\n");
+    {
+        let mut d =
+            SerialDispatcher::from_transport(a2_mock.clone(), fast_config(21)).expect("A2 ok");
+        assert_eq!(d.protocol_version(), HandshakeVersion::V2);
+        for mods in [
+            Modifiers::CTRL,
+            Modifiers::ALT,
+            Modifiers::CTRL.with(Modifiers::SHIFT),
+            Modifiers::CTRL.with(Modifiers::ALT),
+            Modifiers::SHIFT.with(Modifiers::ALT),
+            Modifiers::CTRL.with(Modifiers::SHIFT).with(Modifiers::ALT),
+        ] {
+            let err = d
+                .dispatch(KeyPress::new(KeyCode(30), mods))
+                .expect_err("A2 must reject CTRL/ALT/combos");
+            assert!(matches!(err, HidError::Protocol(_)));
+        }
+        d.dispatch(KeyPress::new(KeyCode(30), Modifiers::SHIFT))
+            .expect("A2 still accepts SHIFT");
+        d.wait_idle(Duration::from_secs(2)).expect("shift sent");
+    }
+    assert_eq!(a2_mock.tx_lines().len(), 3); // P\n, K:2:30:..., REL\n
+
+    // A3 accepts all 0..=7 modifier bitmasks and rejects standalone modifier + mod != 0.
+    let a3_mock = MockTransport::with_rx(b"A3\n");
+    {
+        let mut d =
+            SerialDispatcher::from_transport(a3_mock.clone(), fast_config(22)).expect("A3 ok");
+        assert_eq!(d.protocol_version(), HandshakeVersion::V3);
+        let err = d
+            .dispatch(KeyPress::new(KeyCode(226), Modifiers::CTRL))
+            .expect_err("modifier + standalone modifier usage must fail");
+        assert!(matches!(err, HidError::Protocol(_)));
+        for mods in [
+            Modifiers::NONE,
+            Modifiers::CTRL,
+            Modifiers::SHIFT,
+            Modifiers::CTRL.with(Modifiers::SHIFT),
+            Modifiers::ALT,
+            Modifiers::CTRL.with(Modifiers::ALT),
+            Modifiers::SHIFT.with(Modifiers::ALT),
+            Modifiers::CTRL.with(Modifiers::SHIFT).with(Modifiers::ALT),
+        ] {
+            d.dispatch(KeyPress::new(KeyCode(30), mods))
+                .expect("A3 accepts all 0..=7");
+        }
+        d.wait_idle(Duration::from_secs(2)).expect("all 8 sent");
+    }
+    let lines = a3_mock.tx_lines();
+    assert_eq!(lines.len(), 10); // P\n + 8 K:... + REL\n
+    for (expected_mod, line) in lines[1..9].iter().enumerate() {
+        let decoded = decode_host_line(line).expect("valid A3 frame");
+        assert!(matches!(
+            decoded,
+            HostFrame::KeyPress { press, .. } if press.modifiers.bits() as usize == expected_mod
+        ));
+    }
 }
 
 #[test]

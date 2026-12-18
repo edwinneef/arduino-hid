@@ -28,8 +28,8 @@ use std::time::Duration;
 use serialport::{DataBits, FlowControl, Parity, StopBits};
 
 use crate::protocol::{
-    BAUD_RATE, MIN_HOLD_MS, ProtocolError, encode_handshake, encode_keypress, encode_release_all,
-    parse_handshake_reply,
+    BAUD_RATE, HandshakeVersion, MIN_HOLD_MS, ProtocolError, encode_handshake, encode_keypress_for,
+    encode_release_all, parse_handshake_version,
 };
 use crate::timing::{DelaySampler, TimingConfig};
 use crate::{Dispatcher, HidError, KeyPress, MonotonicBase, MonotonicTimestamp};
@@ -273,6 +273,7 @@ impl Drop for WorkerExitGuard {
 pub struct SerialDispatcher {
     control: Arc<SharedControl>,
     monotonic_base: MonotonicBase,
+    protocol_version: HandshakeVersion,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -325,7 +326,8 @@ impl SerialDispatcher {
         monotonic_base: MonotonicBase,
         observer: Option<WireObserver>,
     ) -> Result<Self, HidError> {
-        perform_handshake(&mut transport, config.handshake_timeout, monotonic_base)?;
+        let protocol_version =
+            perform_handshake(&mut transport, config.handshake_timeout, monotonic_base)?;
 
         let queue_cap = config.queue_capacity.max(1);
         let control = Arc::new(SharedControl::new(queue_cap));
@@ -340,6 +342,7 @@ impl SerialDispatcher {
                     transport,
                     worker_control,
                     monotonic_base,
+                    protocol_version,
                     sampler,
                     pace_reaction_delays,
                     observer,
@@ -350,6 +353,7 @@ impl SerialDispatcher {
         Ok(Self {
             control,
             monotonic_base,
+            protocol_version,
             worker: Some(handle),
         })
     }
@@ -364,9 +368,10 @@ impl SerialDispatcher {
             return Err(HidError::PortLost);
         }
 
-        // Validate Protocol 2 key/modifier constraints synchronously before
-        // queueing so callers receive immediate protocol feedback.
-        let _ = encode_keypress(press, MIN_HOLD_MS).map_err(HidError::from)?;
+        // Validate key/modifier constraints synchronously against the negotiated
+        // board handshake version (A2 allows {0, 2}; A3 allows 0..=7).
+        let _ = encode_keypress_for(self.protocol_version, press, MIN_HOLD_MS)
+            .map_err(HidError::from)?;
 
         let enqueued_at = self.monotonic_base.now();
         let mut st = self.control.lock_state();
@@ -419,6 +424,12 @@ impl SerialDispatcher {
         } else {
             Err(st.last_error.unwrap_or(HidError::PortLost))
         }
+    }
+
+    /// Returns the Arduino protocol version negotiated at handshake (`V2` or `V3`).
+    #[must_use]
+    pub const fn protocol_version(&self) -> HandshakeVersion {
+        self.protocol_version
     }
 
     /// Returns `true` once the worker has observed a fatal serial port loss.
@@ -530,12 +541,12 @@ impl Drop for SerialDispatcher {
     }
 }
 
-/// Executes the Protocol 2 startup handshake (`P\n` -> `A2\n` / `A2\r\n`).
+/// Executes the Arduino startup handshake (`P\n` -> `A2`/`A3` with LF or CRLF).
 fn perform_handshake<T: io::Read + io::Write>(
     transport: &mut T,
     timeout: Duration,
     base: MonotonicBase,
-) -> Result<(), HidError> {
+) -> Result<HandshakeVersion, HidError> {
     let start = base.now();
     let req = encode_handshake();
     write_and_flush(transport, req.as_bytes())?;
@@ -556,7 +567,7 @@ fn perform_handshake<T: io::Read + io::Write>(
                 if len == 0 {
                     return Err(HidError::PortLost);
                 }
-                return parse_handshake_reply(&reply[..len]).map_err(HidError::from);
+                return parse_handshake_version(&reply[..len]).map_err(HidError::from);
             }
             Ok(_) => {
                 if len >= MAX_HANDSHAKE_REPLY_BYTES {
@@ -567,7 +578,7 @@ fn perform_handshake<T: io::Read + io::Write>(
                 reply[len] = byte[0];
                 len += 1;
                 if byte[0] == b'\n' {
-                    return parse_handshake_reply(&reply[..len]).map_err(HidError::from);
+                    return parse_handshake_version(&reply[..len]).map_err(HidError::from);
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
@@ -606,6 +617,7 @@ fn run_worker<T: io::Read + io::Write + Send + 'static>(
     mut transport: T,
     control: Arc<SharedControl>,
     base: MonotonicBase,
+    protocol_version: HandshakeVersion,
     mut sampler: DelaySampler,
     pace_reaction_delays: bool,
     observer: Option<WireObserver>,
@@ -689,7 +701,7 @@ fn run_worker<T: io::Read + io::Write + Send + 'static>(
             continue;
         }
 
-        let tx_result = match encode_keypress(press, sample.hold_ms) {
+        let tx_result = match encode_keypress_for(protocol_version, press, sample.hold_ms) {
             Ok(frame) => write_and_flush(&mut transport, frame.as_bytes()),
             Err(err) => Err(HidError::from(err)),
         };

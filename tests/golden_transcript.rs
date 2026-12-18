@@ -351,12 +351,39 @@ fn synthetic_sampler_generated_transcript_round_trips_byte_exact() {
 }
 
 #[test]
+fn synthetic_golden_protocol3_transcript_all_modifiers() {
+    let transcript = concat!(
+        "# Synthetic Protocol 3 transcript with CTRL/SHIFT/ALT combos\n",
+        "0.000 TX P\n",
+        "0.003 RX A3\r\n",
+        "0.200 TX K:0:30:60\n",
+        "0.400 TX K:1:30:60\n",
+        "0.600 TX K:2:30:60\n",
+        "0.800 TX K:3:30:60\n",
+        "1.000 TX K:4:30:60\n",
+        "1.200 TX K:5:30:60\n",
+        "1.400 TX K:6:30:60\n",
+        "1.600 TX K:7:255:1000\n",
+        "1.800 TX K:0:226:50\n",
+        "2.000 TX REL\n",
+    );
+    let summary = verify_transcript(transcript.as_bytes())
+        .expect("Protocol 3 transcript must verify byte-exact");
+    assert_eq!(summary.handshakes_tx, 1);
+    assert_eq!(summary.handshakes_rx, 1);
+    assert_eq!(summary.keypresses, 9);
+    assert_eq!(summary.shifted_keypresses, 1);
+    assert_eq!(summary.release_alls, 1);
+}
+
+#[test]
 fn tampered_transcripts_are_rejected() {
     let invalid_cases: &[(&str, &[u8])] = &[
         ("wrong handshake ack", b"0.000 TX P\n0.004 RX A1\n"),
         ("unprompted rx", b"0.000 RX A2\n"),
         ("unacknowledged handshake", b"0.000 TX P\n"),
-        ("unsupported modifier", b"0.000 TX K:1:30:70\n"),
+        ("unsupported modifier", b"0.000 TX K:8:30:70\n"),
+        ("modifier on standalone modifier", b"0.000 TX K:1:226:70\n"),
         ("hold above 1000ms", b"0.000 TX K:0:30:1001\n"),
         ("hold 0ms", b"0.000 TX K:0:30:0\n"),
         ("zero hid usage", b"0.000 TX K:0:0:70\n"),
